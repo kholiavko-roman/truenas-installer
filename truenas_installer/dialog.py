@@ -6,7 +6,7 @@ import asyncio
 import subprocess
 import tempfile
 
-__all__ = ["dialog", "dialog_checklist", "dialog_menu", "dialog_msgbox", "dialog_yesno"]
+__all__ = ["dialog", "dialog_checklist", "dialog_inputbox", "dialog_menu", "dialog_msgbox", "dialog_yesno"]
 
 
 async def dialog(args, check=False):
@@ -42,6 +42,20 @@ async def dialog_checklist(title, text, items):
 
     if result.returncode == 0:
         return result.stderr.split()
+    else:
+        return None
+
+
+async def dialog_inputbox(title, text, init=""):
+    result = await dialog([
+        "--clear",
+        "--title", title,
+        "--inputbox", text,
+        "12", "74", init,
+    ])
+
+    if result.returncode == 0:
+        return result.stderr.strip()
     else:
         return None
 
@@ -125,11 +139,16 @@ async def dialog_password(title):
                 return passwords[0]
 
 
-async def dialog_yesno(title, text) -> bool:
-    result = await dialog([
-        "--clear",
-        "--title", title,
-        "--yesno", text,
-        "13", "74",
-    ])
+async def dialog_yesno(title, text, default_no=False) -> bool:
+    result = await dialog(
+        [
+            "--clear",
+            "--title", title,
+        ] +
+        (["--defaultno"] if default_no else []) +
+        [
+            "--yesno", text,
+            str(max(13, 4 + len(text.rstrip().splitlines()))), "74",
+        ]
+    )
     return result.returncode == 0

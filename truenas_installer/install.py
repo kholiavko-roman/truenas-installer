@@ -1,22 +1,60 @@
 import asyncio
 import json
+import math
 import os
 import subprocess
 import tempfile
 from typing import Callable
 
-from .disks import Disk
+from .disks import Disk, MIN_DISK_SIZE
 from .exception import InstallError
 from .lock import installation_lock
-from .utils import get_partitions, run
+from .utils import GiB, get_partitions, run
 
-__all__ = ["InstallError", "install"]
+__all__ = ["InstallError", "install", "MIN_BOOT_POOL_SIZE_GIB", "validate_boot_pool_size"]
 
 BOOT_POOL = "boot-pool"
+# Smallest boot pool we allow when its size is limited: the same as the smallest disk we allow installing to
+MIN_BOOT_POOL_SIZE_GIB = math.ceil(MIN_DISK_SIZE / GiB)
+# Space taken by the BIOS boot and EFI partitions, GPT structures and partition alignment (rounded up)
+RESERVED_PARTITIONS_SIZE = 600 * 1024 ** 2
+# Smallest partition we are willing to leave after the limited-size boot pool
+MIN_FREE_PARTITION_SIZE = GiB
+
+
+def validate_boot_pool_size(disks: list[Disk], boot_pool_size_gib: int | None) -> str | None:
+    """
+    Returns an error message if the boot pool of `boot_pool_size_gib` GiB can't be created on every one of `disks`
+    with some space left for the additional partition. `None` means that the boot pool takes the whole disk.
+    """
+    if boot_pool_size_gib is None:
+        return None
+
+    if boot_pool_size_gib < MIN_BOOT_POOL_SIZE_GIB:
+        return f"Boot pool size must be at least {MIN_BOOT_POOL_SIZE_GIB} GiB."
+
+    required = RESERVED_PARTITIONS_SIZE + boot_pool_size_gib * GiB + MIN_FREE_PARTITION_SIZE
+    for disk in disks:
+        if disk.size < required:
+            max_size = (disk.size - RESERVED_PARTITIONS_SIZE - MIN_FREE_PARTITION_SIZE) // GiB
+            return (
+                f"Boot pool size of {boot_pool_size_gib} GiB does not leave any free space on {disk.name}. "
+                f"Maximum boot pool size for this disk is {max_size} GiB."
+            )
+
+    return None
 
 
 async def install(destination_disks: list[Disk], wipe_disks: list[Disk], set_pmbr: bool, authentication: dict | None,
-                  post_install: dict | None, sql: str | None, callback: Callable):
+                  post_install: dict | None, sql: str | None, callback: Callable,
+                  boot_pool_size_gib: int | None = None):
+    """
+    `boot_pool_size_gib`: if set, the boot pool partition (3) is limited to this many GiB and the remaining space on
+        each destination disk is left as an unformatted partition (4). If `None`, the boot pool takes the whole disk.
+    """
+    if (error := validate_boot_pool_size(destination_disks, boot_pool_size_gib)) is not None:
+        raise InstallError(error)
+
     with installation_lock:
         try:
             if not os.path.exists("/etc/hostid"):
@@ -24,7 +62,7 @@ async def install(destination_disks: list[Disk], wipe_disks: list[Disk], set_pmb
 
             for disk in destination_disks:
                 callback(0, f"Formatting disk {disk.name}")
-                await format_disk(disk, set_pmbr, callback)
+                await format_disk(disk, set_pmbr, callback, boot_pool_size_gib)
 
             for disk in wipe_disks:
                 callback(0, f"Wiping disk {disk.name}")
@@ -68,7 +106,7 @@ async def wipe_disk(disk: Disk, callback: Callable):
     await run(["sgdisk", "-Z", disk.device], check=False)
 
 
-async def format_disk(disk: Disk, set_pmbr: bool, callback: Callable):
+async def format_disk(disk: Disk, set_pmbr: bool, callback: Callable, boot_pool_size_gib: int | None = None):
     await wipe_disk(disk, callback)
 
     # Create BIOS boot partition
@@ -77,8 +115,16 @@ async def format_disk(disk: Disk, set_pmbr: bool, callback: Callable):
     # Create EFI partition (Even if not used, allows user to switch to UEFI later)
     await run(["sgdisk", "-n2:0:+524288K", "-t2:EF00", disk.device])
 
-    # Create data partition
-    await run(["sgdisk", "-n3:0:0", "-t3:BF01", disk.device])
+    partitions = [1, 2, 3]
+    if boot_pool_size_gib is None:
+        # Create data partition
+        await run(["sgdisk", "-n3:0:0", "-t3:BF01", disk.device])
+    else:
+        # Create data partition of a limited size
+        await run(["sgdisk", f"-n3:0:+{boot_pool_size_gib}G", "-t3:BF01", disk.device])
+        # Leave the rest of the disk as a separate partition (not formatted, not used by the boot pool)
+        await run(["sgdisk", "-n4:0:0", "-t4:BF01", disk.device])
+        partitions.append(4)
 
     # Bad hardware is bad, but we've seen a few users
     # state that by the time we run `parted` command
@@ -87,7 +133,7 @@ async def format_disk(disk: Disk, set_pmbr: bool, callback: Callable):
     # be present. This is almost _exclusively_ related
     # to bad hardware, but we will wait up to 30 seconds
     # for the partitions to show up in sysfs.
-    disk_parts = await get_partitions(disk.device, [1, 2, 3], tries=30)
+    disk_parts = await get_partitions(disk.device, partitions, tries=30)
     for partnum, part_device in disk_parts.items():
         if part_device is None:
             raise InstallError(f"Failed to find partition number {partnum} on {disk.name}")

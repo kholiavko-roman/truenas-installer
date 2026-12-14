@@ -7,7 +7,7 @@ from aiohttp_rpc.protocol import JsonRpcRequest
 
 from truenas_installer.disks import list_disks
 from truenas_installer.exception import InstallError
-from truenas_installer.install import install as install_
+from truenas_installer.install import install as install_, MIN_BOOT_POOL_SIZE_GIB
 from truenas_installer.serial import serial_sql
 from truenas_installer.server.api.truenas_connect.cache import get_tnc_config
 from truenas_installer.server.error import Error
@@ -30,6 +30,10 @@ __all__ = ["install"]
             "items": {"type": "string"},
         },
         "set_pmbr": {"type": "boolean"},
+        "boot_pool_size_gib": {
+            "type": ["integer", "null"],
+            "minimum": MIN_BOOT_POOL_SIZE_GIB,
+        },
         "authentication": {
             "type": ["object", "null"],
             "required": ["username", "password"],
@@ -82,6 +86,10 @@ __all__ = ["install"]
 async def install(context, params):
     """
     Performs system installation.
+
+    `boot_pool_size_gib` (optional): limit the boot pool partition to this many GiB and leave the remaining space on
+    each destination disk as a separate unformatted partition (partition 4). When absent or `null`, the boot pool
+    takes the entire disk.
     """
     disks = {disk.name: disk for disk in await list_disks()}
 
@@ -107,6 +115,7 @@ async def install(context, params):
             post_install,
             await serial_sql(),
             functools.partial(callback, context.server),
+            params.get("boot_pool_size_gib"),
         )
     except InstallError as e:
         context.server.installation_error = str(e)

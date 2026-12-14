@@ -29,6 +29,10 @@ Authenticate the connection on the “adopted” system.
 
 Performs system installation.
 
+`boot_pool_size_gib` (optional): limit the boot pool partition to this many GiB and leave the remaining space on
+each destination disk as a separate unformatted partition (partition 4). When absent or `null`, the boot pool
+takes the entire disk.
+
 ### Parameter jsonschema
 
     {
@@ -48,6 +52,13 @@ Performs system installation.
         },
         "set_pmbr": {
           "type": "boolean"
+        },
+        "boot_pool_size_gib": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 8
         },
         "authentication": {
           "type": [
