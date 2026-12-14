@@ -7,8 +7,9 @@ import humanfriendly
 from .dialog import dialog_checklist, dialog_inputbox, dialog_menu, dialog_msgbox, dialog_password, dialog_yesno
 from .disks import Disk, list_disks
 from .exception import InstallError
-from .install import install, MIN_BOOT_POOL_SIZE_GIB, validate_boot_pool_size
+from .install import FREE_PARTITION_NUMBER, install, MIN_BOOT_POOL_SIZE_GIB, validate_boot_pool_size
 from .serial import serial_sql
+from .utils import get_partitions
 
 DEFAULT_BOOT_POOL_SIZE_GIB = 64
 
@@ -156,14 +157,35 @@ class InstallerMenu:
             await dialog_msgbox("Installation Error", e.message)
             return False
 
-        await dialog_msgbox(
-            "Installation Succeeded",
-            (
-                f"The {self.installer.vendor} installation on {', '.join(destination_disks)} succeeded!\n"
-                "Please reboot and remove the installation media."
-            ),
+        text = (
+            f"The {self.installer.vendor} installation on {', '.join(destination_disks)} succeeded!\n"
+            "Please reboot and remove the installation media."
         )
+        if boot_pool_size_gib is not None:
+            text += "\n\n" + await self._free_partitions_text(self._select_disks(disks, destination_disks))
+
+        await dialog_msgbox("Installation Succeeded", text)
         return True
+
+    async def _free_partitions_text(self, destination_disks: list[Disk]):
+        lines = []
+        for disk in destination_disks:
+            try:
+                device = (await get_partitions(disk.device, [FREE_PARTITION_NUMBER]))[FREE_PARTITION_NUMBER]
+            except Exception:
+                device = None
+
+            if device is None:
+                lines.append(f"  partition {FREE_PARTITION_NUMBER} on {disk.name}")
+            else:
+                lines.append(f"  {device.removeprefix('/dev/')}")
+
+        return "\n".join([
+            "The remaining disk space was left as a free partition:",
+            *lines,
+            "To use it, create a ZFS pool on it from the shell after the first boot",
+            "and import it under Storage -> Import Pool.",
+        ])
 
     async def _boot_pool_size(self, destination_disks: list[Disk]):
         while True:

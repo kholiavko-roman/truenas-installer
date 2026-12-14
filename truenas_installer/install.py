@@ -11,7 +11,7 @@ from .exception import InstallError
 from .lock import installation_lock
 from .utils import GiB, get_partitions, run
 
-__all__ = ["InstallError", "install", "MIN_BOOT_POOL_SIZE_GIB", "validate_boot_pool_size"]
+__all__ = ["FREE_PARTITION_NUMBER", "InstallError", "install", "MIN_BOOT_POOL_SIZE_GIB", "validate_boot_pool_size"]
 
 BOOT_POOL = "boot-pool"
 # Smallest boot pool we allow when its size is limited: the same as the smallest disk we allow installing to
@@ -20,6 +20,8 @@ MIN_BOOT_POOL_SIZE_GIB = math.ceil(MIN_DISK_SIZE / GiB)
 RESERVED_PARTITIONS_SIZE = 600 * 1024 ** 2
 # Smallest partition we are willing to leave after the limited-size boot pool
 MIN_FREE_PARTITION_SIZE = GiB
+# Partition that holds the space left after the limited-size boot pool
+FREE_PARTITION_NUMBER = 4
 
 
 def validate_boot_pool_size(disks: list[Disk], boot_pool_size_gib: int | None) -> str | None:
@@ -123,8 +125,9 @@ async def format_disk(disk: Disk, set_pmbr: bool, callback: Callable, boot_pool_
         # Create data partition of a limited size
         await run(["sgdisk", f"-n3:0:+{boot_pool_size_gib}G", "-t3:BF01", disk.device])
         # Leave the rest of the disk as a separate partition (not formatted, not used by the boot pool)
-        await run(["sgdisk", "-n4:0:0", "-t4:BF01", disk.device])
-        partitions.append(4)
+        n = FREE_PARTITION_NUMBER
+        await run(["sgdisk", f"-n{n}:0:0", f"-t{n}:BF01", disk.device])
+        partitions.append(n)
 
     # Bad hardware is bad, but we've seen a few users
     # state that by the time we run `parted` command
