@@ -7,7 +7,7 @@ from aiohttp_rpc.protocol import JsonRpcRequest
 
 from truenas_installer.disks import list_disks
 from truenas_installer.exception import InstallError
-from truenas_installer.install import install as install_, MIN_BOOT_POOL_SIZE_GIB
+from truenas_installer.install import install as install_, MIN_BOOT_POOL_SIZE_GIB, validate_boot_pool_size
 from truenas_installer.serial import serial_sql
 from truenas_installer.server.api.truenas_connect.cache import get_tnc_config
 from truenas_installer.server.error import Error
@@ -102,6 +102,10 @@ async def install(context, params):
         wipe_disks = [disks[disk_name] for disk_name in params.get("wipe_disks", [])]
     except KeyError as e:
         raise Error(f"Disk {e.args[0]!r} does not exist", errno.EFAULT)
+
+    # Validate here so that a bad value is reported as invalid input, not as a failed installation
+    if (error := validate_boot_pool_size(destination_disks, params.get("boot_pool_size_gib"))) is not None:
+        raise Error(error, errno.EINVAL)
 
     post_install = copy.deepcopy(params.get("post_install") or {})
     post_install["tnc_config"] = get_tnc_config()

@@ -1,3 +1,4 @@
+import errno
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -110,3 +111,26 @@ def test__api_install_schema():
     for invalid in [MIN_BOOT_POOL_SIZE_GIB - 1, 64.5, "64"]:
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate({**params, "boot_pool_size_gib": invalid}, schema)
+
+
+@pytest.mark.asyncio
+async def test__api_install__invalid_boot_pool_size_is_not_installation_error():
+    # The API server dependencies are not installed in CI
+    pytest.importorskip("jsonschema")
+    api = pytest.importorskip("truenas_installer.server.api.install")
+    from truenas_installer.server.error import Error
+
+    server = Mock(installation_error=None, installation_completed=False)
+    install_ = AsyncMock()
+    with (
+        patch.object(api, "list_disks", AsyncMock(return_value=[disk(size=32 * GiB)])),
+        patch.object(api, "install_", install_),
+    ):
+        with pytest.raises(Error) as e:
+            await api.install(Mock(server=server), {
+                "disks": ["sda"], "set_pmbr": False, "authentication": None, "boot_pool_size_gib": 64,
+            })
+
+    assert e.value.code == errno.EINVAL
+    install_.assert_not_called()
+    assert server.installation_error is None
