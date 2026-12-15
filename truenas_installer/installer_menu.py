@@ -4,11 +4,14 @@ import sys
 
 import humanfriendly
 
-from .dialog import dialog_checklist, dialog_menu, dialog_msgbox, dialog_password, dialog_yesno
+from .dialog import dialog_checklist, dialog_inputbox, dialog_menu, dialog_msgbox, dialog_password, dialog_yesno
 from .disks import Disk, list_disks
 from .exception import InstallError
-from .install import install
+from .install import FREE_PARTITION_NUMBER, install, MIN_BOOT_POOL_SIZE_GIB, validate_boot_pool_size
 from .serial import serial_sql
+from .utils import get_partitions
+
+DEFAULT_BOOT_POOL_SIZE_GIB = 64
 
 
 class InstallerMenu:
@@ -94,10 +97,15 @@ class InstallerMenu:
 
             break
 
+        boot_pool_size_gib = await self._boot_pool_size(self._select_disks(disks, destination_disks))
+
         text = "\n".join([
             "WARNING:",
             f"- This erases ALL partitions and data on {', '.join(sorted(wipe_disks + destination_disks))}.",
             f"- {', '.join(destination_disks)} will be unavailable for use in storage pools.",
+        ] + ([
+            f"- Boot pool is limited to {boot_pool_size_gib} GiB, the rest of each disk is left unformatted.",
+        ] if boot_pool_size_gib is not None else []) + [
             "",
             "NOTE:",
             "- Installing on SATA, SAS, or NVMe flash media is recommended.",
@@ -143,19 +151,77 @@ class InstallerMenu:
                 None,
                 sql,
                 self._callback,
+                boot_pool_size_gib,
             )
         except InstallError as e:
             await dialog_msgbox("Installation Error", e.message)
             return False
 
-        await dialog_msgbox(
-            "Installation Succeeded",
-            (
-                f"The {self.installer.vendor} installation on {', '.join(destination_disks)} succeeded!\n"
-                "Please reboot and remove the installation media."
-            ),
+        text = (
+            f"The {self.installer.vendor} installation on {', '.join(destination_disks)} succeeded!\n"
+            "Please reboot and remove the installation media."
         )
+        if boot_pool_size_gib is not None:
+            text += "\n\n" + await self._free_partitions_text(self._select_disks(disks, destination_disks))
+
+        await dialog_msgbox("Installation Succeeded", text)
         return True
+
+    async def _free_partitions_text(self, destination_disks: list[Disk]):
+        lines = []
+        for disk in destination_disks:
+            try:
+                device = (await get_partitions(disk.device, [FREE_PARTITION_NUMBER]))[FREE_PARTITION_NUMBER]
+            except Exception:
+                device = None
+
+            if device is None:
+                lines.append(f"  partition {FREE_PARTITION_NUMBER} on {disk.name}")
+            else:
+                lines.append(f"  {device.removeprefix('/dev/')}")
+
+        return "\n".join([
+            "The remaining disk space was left as a free partition:",
+            *lines,
+            "To use it, create a ZFS pool on it from the shell after the first boot,",
+            "export it with `zpool export <pool>`, then import it under",
+            "Storage -> Import Pool.",
+        ])
+
+    async def _boot_pool_size(self, destination_disks: list[Disk]):
+        while True:
+            if not await dialog_yesno(
+                "Boot Pool Size",
+                (
+                    "By default, the boot pool uses the entire disk.\n\n"
+                    "Limit the boot pool size? Choose Yes to give the boot pool a fixed size and leave the remaining "
+                    "space on each selected disk as a separate, unformatted partition for later use."
+                ),
+                default_no=True,
+            ):
+                return None
+
+            while True:
+                size = await dialog_inputbox(
+                    "Boot Pool Size",
+                    f"Enter the boot pool size in GiB (minimum {MIN_BOOT_POOL_SIZE_GIB} GiB):",
+                    str(DEFAULT_BOOT_POOL_SIZE_GIB),
+                )
+                if size is None:
+                    # Cancelled, ask again whether to limit the boot pool size
+                    break
+
+                try:
+                    size = int(size)
+                except ValueError:
+                    await dialog_msgbox("Boot Pool Size", "Please enter a whole number of GiB.")
+                    continue
+
+                if (error := validate_boot_pool_size(destination_disks, size)) is not None:
+                    await dialog_msgbox("Boot Pool Size", error)
+                    continue
+
+                return size
 
     def _select_disks(self, disks: list[Disk], disks_names: list[str]):
         disks_dict = {disk.name: disk for disk in disks}
