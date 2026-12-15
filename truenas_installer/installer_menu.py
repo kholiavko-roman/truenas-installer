@@ -183,8 +183,9 @@ class InstallerMenu:
         return "\n".join([
             "The remaining disk space was left as a free partition:",
             *lines,
-            "To use it, create a ZFS pool on it from the shell after the first boot",
-            "and import it under Storage -> Import Pool.",
+            "To use it, create a ZFS pool on it from the shell after the first boot,",
+            "export it with `zpool export <pool>`, then import it under",
+            "Storage -> Import Pool.",
         ])
 
     async def _boot_pool_size(self, destination_disks: list[Disk]):

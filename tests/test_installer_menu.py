@@ -21,6 +21,7 @@ async def test__free_partitions_text__names():
 
     assert "  sda4\n" in text
     assert "  nvme0n1p4\n" in text
+    assert "zpool export" in text
     assert "Storage -> Import Pool" in text
 
 
